@@ -377,4 +377,74 @@ adriam@adriam-IdeaPad-3-15ITL6:~/Projetos/Analizador-Lexico-Tonto-Language$
 
 Apenas o `Relator Pattern` de `Vacinacao` é validado, pois é o único elemento do arquivo principal que define um padrão. As classes importadas servem de contexto.
 
-### 7.3 Teste de sobrecarregamento: `Sobrecarga.tonto`
+### 7.3 Teste de sobrecarregamento: `Vacinacao.tonto` (com kind ao invés de relator)
+
+import Paciente
+import FuncionarioDaUBS
+
+package Vacinacao
+
+
+//=============================================
+// DEFINICAO DA CLASSE VACINA
+
+kind Vacina {
+    tipo_De_Vacina : Tipo_De_Vacina
+}
+
+enum Tipo_De_Vacina {
+    Covid01,
+    FebreAmarela02,
+    Tetano03,
+    Influenza04
+}
+//=============================================
+
+//=============================================
+// RELACOES ENTRE PACIENTE, ENFERMEIRO E VACINA
+
+@material relation Enfermeiro [1..*] -- verifica -- [1..*] Vacina
+@material relation Paciente [1..*] -- vacinado_Por -- [1..*] Enfermeiro
+@material relation Paciente [1..*] -- imunizado_Com -- [1..*] Vacina
+
+kind Vacinacao {
+    @mediation [1..*] -- [1] Enfermeiro
+    @mediation [1..*] -- [1] Paciente
+    @mediation [1..*] -- [1..*] Vacina
+}
+//=============================================
+
+`saída`
+
+~/Projetos/Analizador-Lexico-Tonto-Language$ python3 main.py testes/Vacinacao.tonto
+WARNING: Token 'LPAREN' defined, but not used
+WARNING: Token 'RPAREN' defined, but not used
+WARNING: There are 2 unused tokens
+Generating LALR tables
+
+=== COMPILANDO: testes/Vacinacao.tonto ===
+Arquivos carregados: Vacinacao.tonto, Paciente.tonto, FuncionarioDaUBS.tonto, Pessoa.tonto
+
+======================================================================
+RELATÓRIO DA ANÁLISE SEMÂNTICA (ODPs)
+======================================================================
+
+[1] Padrões completos identificados (0):
+  (nenhum)
+
+[2] Padrões identificados por sobrecarregamento (1):
+  ✔ Relator Pattern -> 'Vacinacao' (linha 29)  [completo após coerção]
+      mediações: Enfermeiro, Paciente, Vacina; material: sim; estereótipo inferido (era 'kind')
+
+[3] Padrões incompletos (0):
+  (nenhum)
+
+[4] Deduções (1):
+  Dedução [Relator]: 'Vacinacao' faz @mediation mas não é 'relator'; inferido estereótipo 'relator'.
+
+[5] Erros semânticos e tratamento por coerção:
+  Coerção [Relator]: estereótipo de 'Vacinacao' alterado de 'kind' para 'relator'.
+======================================================================
+
+ Árvore gráfica gerada com sucesso em: ...
+ Analizador-Lexico-Tonto-Language/arvore_compilacao.png
