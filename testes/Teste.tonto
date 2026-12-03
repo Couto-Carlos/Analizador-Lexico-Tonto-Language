@@ -1,0 +1,11 @@
+package Teste
+
+kind Paciente
+kind Medico
+
+kind Consulta {
+    @mediation [1..*] -- [1] Paciente
+    @mediation [1..*] -- [1] Medico
+}
+
+@material relation Paciente [1..*] -- consultado_Por -- [1..*] Medico

@@ -4,7 +4,14 @@ from tabela_simbolos import percorrer
 
 class AnalisadorSemantico:
     """Valida os padrões (ODPs) dos elementos do arquivo principal.
-    Classes de arquivos importados servem apenas de contexto (ancestrais, kinds)."""
+    Classes de arquivos importados servem apenas de contexto (ancestrais, kinds).
+
+    Tratamento de erros:
+      - coerção: corrige a tabela em memória (disjoint, @material implícita,
+        genset implícito);
+      - sobrecarregamento: a classe usa o comportamento de um padrão sem declarar
+        o estereótipo; o estereótipo é inferido e alterado na tabela, e o padrão
+        passa a ser validado normalmente."""
 
     def __init__(self, ambiente):
         self.ambiente = ambiente
@@ -136,21 +143,56 @@ class AnalisadorSemantico:
             self._gensets_coagidos.add(g['nome'])
         return alterou
 
+    def _genset_implicito(self, padrao, candidatas):
+        """Coerção: cria um genset 'disjoint' implícito para as classes sem genset,
+        agrupando as que têm a mesma classe-mãe. Só age se ao menos uma das
+        classes do grupo é do arquivo principal."""
+        grupos = {}
+        for c in candidatas:
+            if self._gensets_de(c):
+                continue
+            pais = self._pais(c)
+            if pais:
+                grupos.setdefault(pais[0], []).append(c)
+        for geral, membros in grupos.items():
+            if not self._daqui(membros):
+                continue
+            nome = f"{geral}_{padrao}_implicito"
+            self.gensets.append({
+                'categoria': 'genset', 'nome': nome, 'geral': geral,
+                'especificos': list(membros), 'restricoes': ['disjoint'],
+                'forma': 'implicito', 'implicito': True,
+                'linha': self.classes[membros[0]]['linha']})
+            self._gensets_coagidos.add(nome)
+            self._deduzir(padrao, f"{', '.join(membros)} sem genset explícito sob '{geral}'.")
+            self._coagir(padrao, f"criado genset 'disjoint' implícito '{nome}' "
+                                 f"({geral} -> {', '.join(membros)}).")
+
+    def _promover(self, padrao, cand, novo, motivo, promovidos):
+        """Sobrecarregamento tratado: a classe usa o comportamento de um padrão sem
+        declarar o estereótipo. Altera o estereótipo na tabela (em memória)."""
+        if cand in promovidos or cand not in self.classes or not self._daqui([cand]):
+            return
+        antigo = self.classes[cand]['estereotipo']
+        self.classes[cand]['estereotipo'] = novo
+        promovidos[cand] = antigo
+        self._deduzir(padrao, f"'{cand}' {motivo}; inferido estereótipo '{novo}'.")
+        self._coagir(padrao, f"estereótipo de '{cand}' alterado de '{antigo}' para '{novo}'.")
+
     @staticmethod
     def _lista(itens):
         return ', '.join(itens) if itens else '-'
 
     # Subkind Pattern
     def _validar_subkind_pattern(self):
-        for s in self._daqui(self._classes_com('subkind')):
+        subkinds = self._classes_com('subkind')
+        self._genset_implicito('Subkind', subkinds)
+        for s in self._daqui(subkinds):
             linha, faltando = self.classes[s]['linha'], []
             kinds, gs = self._kinds_de(s), self._gensets_de(s)
             self._exigir_kind(s, 'Subkind', 'O subkind', kinds, faltando, linha)
             if not gs:
                 faltando.append("genset disjoint")
-                pais = self._pais(s)
-                if pais:
-                    self._deduzir('Subkind', f"'{s}' sem genset explícito; inferido genset 'disjoint' sob '{pais[0]}'.")
             for g in gs:
                 self._exigir_disjoint(g, 'Subkind')
             coagido = any(g['nome'] in self._gensets_coagidos for g in gs)
@@ -183,6 +225,7 @@ class AnalisadorSemantico:
     # Phase Pattern
     def _validar_phase_pattern(self):
         fases = self._classes_com('phase')
+        self._genset_implicito('Phase', fases)
         for f in self._daqui(fases):
             linha, faltando = self.classes[f]['linha'], []
             kinds, gs = self._kinds_de(f), self._gensets_de(f)
@@ -194,7 +237,6 @@ class AnalisadorSemantico:
                 self._deduzir('Phase', f"inferida phase complementar implícita para '{f}'.")
             if not gs:
                 faltando.append("genset disjoint")
-                self._deduzir('Phase', f"'{f}' sem genset explícito; inferido genset 'disjoint'.")
             for g in gs:
                 self._exigir_disjoint(g, 'Phase')
             coagido = any(g['nome'] in self._gensets_coagidos for g in gs)
@@ -204,8 +246,17 @@ class AnalisadorSemantico:
 
     # Relator Pattern
     def _validar_relator_pattern(self):
+        # sobrecarregamento: @mediation em classe que não é relator -> promove a relator
+        promovidos = {}
+        for m in self.relacoes:
+            if (m['estereotipo'] == 'mediation' and self._do_principal(m)
+                    and self._est(m['origem']) != 'relator'
+                    and self._est(m['alvo']) != 'relator'):
+                self._promover('Relator', m['origem'], 'relator',
+                               "faz @mediation mas não é 'relator'", promovidos)
+
         for r in self._daqui(self._classes_com('relator')):
-            linha, faltando, coagido = self.classes[r]['linha'], [], False
+            linha, faltando, coagido = self.classes[r]['linha'], [], r in promovidos
             mediados = []
             for m in self._relacoes_de(r, 'mediation'):
                 alvo = self._outro_extremo(m, r)
@@ -230,22 +281,25 @@ class AnalisadorSemantico:
                     coagido = True
                 else:
                     faltando.append("relação material")
-            self._padrao('Relator Pattern', r, faltando,
-                         f"mediações: {self._lista(mediados)}; "
-                         f"material: {'sim' if materiais else ('implícita' if coagido else 'não')}",
-                         coagido)
-
-        # sobrecarregamento: @mediation sem relator em nenhum extremo
-        orfas = [m for m in self.relacoes if m['estereotipo'] == 'mediation'
-                 and self._do_principal(m)
-                 and self._est(m['origem']) != 'relator' and self._est(m['alvo']) != 'relator']
-        for cand in dict.fromkeys(m['origem'] for m in orfas):
-            self._deduzir('Relator', f"'{cand}' faz @mediation mas não é 'relator'; inferido relator implícito.")
-            self._padrao('Relator Pattern', cand, ["estereótipo relator"],
-                         "relator inferido a partir de @mediation")
+            detalhes = (f"mediações: {self._lista(mediados)}; "
+                        f"material: {'sim' if materiais else ('implícita' if coagido else 'não')}")
+            if r in promovidos:
+                detalhes += f"; estereótipo inferido (era '{promovidos[r]}')"
+            self._padrao('Relator Pattern', r, faltando, detalhes, coagido)
 
     # Mode Pattern
     def _validar_mode_pattern(self):
+        # sobrecarregamento: @characterization/@externalDependence em classe que não é mode
+        tipos_mode = ('mode', 'extrinsicMode', 'intrisicMode', 'quality')
+        promovidos = {}
+        for r in self.relacoes:
+            if (r['estereotipo'] in ('characterization', 'externalDependence')
+                    and self._do_principal(r)
+                    and self._est(r['origem']) not in tipos_mode
+                    and self._est(r['alvo']) not in tipos_mode):
+                self._promover('Mode', r['origem'], 'mode',
+                               f"usa @{r['estereotipo']} mas não é 'mode'", promovidos)
+
         for m in self._daqui(self._classes_com('mode', 'extrinsicMode', 'intrisicMode')):
             linha, faltando = self.classes[m]['linha'], []
             carac = self._relacoes_de(m, 'characterization')
@@ -256,20 +310,11 @@ class AnalisadorSemantico:
             if not ext:
                 faltando.append("@externalDependence")
                 self._erro('Mode Pattern', linha, f"O mode '{m}' não tem @externalDependence.")
-            self._padrao('Mode Pattern', m, faltando,
-                         f"characterization: {self._lista([self._outro_extremo(r, m) for r in carac])}; "
-                         f"externalDependence: {self._lista([self._outro_extremo(r, m) for r in ext])}")
-
-        # sobrecarregamento
-        tipos_mode = ('mode', 'extrinsicMode', 'intrisicMode', 'quality')
-        for r in self.relacoes:
-            if r['estereotipo'] in ('characterization', 'externalDependence') \
-                    and self._do_principal(r) \
-                    and self._est(r['origem']) not in tipos_mode and self._est(r['alvo']) not in tipos_mode:
-                self._deduzir('Mode', f"'{r['origem']}' usa @{r['estereotipo']} mas não é 'mode'; "
-                                      f"inferido mode implícito.")
-                self._padrao('Mode Pattern', r['origem'], ["estereótipo mode"],
-                             f"mode inferido a partir de @{r['estereotipo']}")
+            detalhes = (f"characterization: {self._lista([self._outro_extremo(r, m) for r in carac])}; "
+                        f"externalDependence: {self._lista([self._outro_extremo(r, m) for r in ext])}")
+            if m in promovidos:
+                detalhes += f"; estereótipo inferido (era '{promovidos[m]}')"
+            self._padrao('Mode Pattern', m, faltando, detalhes, coagido=m in promovidos)
 
     # RoleMixin Pattern
     def _validar_role_mixin_pattern(self):

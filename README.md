@@ -21,9 +21,9 @@ python main.py testes/Hospital.tonto #exemplo
 | `analisador_sintatico.py` | gramática e ações que preenchem a tabela |
 | `carregador.py` | lê o arquivo principal e os `import`s (um `.tonto` por pacote importado, na mesma pasta) |
 | `tabela_simbolos.py` | tabelas de símbolos encadeadas por escopo |
-| `analisador_semantico.py` | validação dos ODPs, coerção e dedução |
+| `analisador_semantico.py` | validação dos ODPs, coerção, sobrecarregamento e dedução |
 | `gerador_arvore.py` | árvore gráfica das tabelas |
-| `main.py` | execução e relatório |
+| `main.py` | execução, relatório e aviso de imports não resolvidos |
 
 ## 2. Análise léxica
 
@@ -96,7 +96,7 @@ O `carregador.py` funciona assim:
 2. lê cada arquivo com o mesmo `Ambiente`, de modo que todos os pacotes ficam na mesma tabela global;
 3. a cada arquivo lido, registra os seus `import`s e enfileira os arquivos correspondentes;
 4. cada arquivo é lido uma única vez, então imports repetidos ou circulares não causam laço infinito;
-5. se um `.tonto` importado não existe, o import vai para `ambiente.nao_resolvidos` (sem mensagem de erro);
+5. se um `.tonto` importado não existe, o import vai para `ambiente.nao_resolvidos` e o `main.py` imprime um aviso (`AVISO: ... import 'Nome' não resolvido`);
 6. um erro sintático em qualquer arquivo interrompe o carregamento;
 7. só depois de ler todos os arquivos é executado `verificar_usos()`.
 
@@ -110,18 +110,23 @@ Com imports, cada símbolo guarda o `arquivo` em que foi declarado, e `verificar
 
 ## 6. Análise semântica
 
+O tratamento de erros tem duas partes: a implementação interna (coerção e sobrecarregamento, que alteram a tabela de símbolos em memória) e a exibição ao usuário (o relatório do `main.py`, que mostra o que foi encontrado, deduzido e corrigido). O arquivo `.tonto` nunca é modificado.
+
 | Padrão | Verificação | Tratamento |
 |---|---|---|
-| Subkind | ancestral `kind`; genset `disjoint` | coerção força `disjoint`; sem genset, dedução |
+| Subkind | ancestral `kind`; genset `disjoint` | coerção força `disjoint`; sem genset, cria genset `disjoint` implícito |
 | Role | ancestral kind; genset sem disjoint (exceto o genset cujo geral é um roleMixin) | erro e coerção removem `disjoint` |
-| Phase | ancestral `kind`; phase irmã; genset `disjoint` | coerção força `disjoint` |
-| Relator | ao menos duas `@mediation`; `@material` entre os mediados | coerção cria a material implícita |
-| Mode | `@characterization` e `@externalDependence` | erro por relação ausente |
+| Phase | ancestral `kind`; phase irmã; genset `disjoint` | coerção força `disjoint`; sem genset, cria genset `disjoint` implícito |
+| Relator | ao menos duas `@mediation`; `@material` entre os mediados | coerção cria a material implícita; sobrecarregamento promove a classe com `@mediation` a `relator` |
+| Mode | `@characterization` e `@externalDependence` | erro por relação ausente; sobrecarregamento promove a classe a `mode` |
 | RoleMixin | ao menos duas roles de kinds diferentes; o genset do mixin pode ser disjoint | erro |
 
-- **Coerção:** correção aplicada à tabela em memória.
-- **Dedução:** padrão inferido quando o código usa o comportamento sem declarar o estereótipo (por exemplo, `@mediation` em classe que não é `relator`). Também é usada quando um ancestral vem de um import não resolvido e a verificação não é possível.
+- **Coerção:** correção aplicada à tabela em memória (remover ou forçar `disjoint`, criar `@material` implícita, criar genset implícito).
+- **Sobrecarregamento:** a classe usa o comportamento de um padrão sem declarar o estereótipo (por exemplo, `@mediation` em um `kind`). O estereótipo é inferido e alterado na tabela, e o padrão passa a ser validado normalmente. O relatório informa o estereótipo original.
+- **Dedução:** registro do que foi inferido (genset implícito, estereótipo inferido). Também é usada quando um ancestral vem de um import não resolvido e a verificação não é possível.
 - **Escopo da validação:** os padrões são validados apenas para os elementos do arquivo principal. As classes dos arquivos importados servem de contexto (ancestrais, kinds, gensets).
+
+O relatório tem cinco seções: [1] padrões completos, [2] padrões identificados por sobrecarregamento, [3] padrões incompletos, [4] deduções e [5] erros semânticos e coerções.
 
 ## 7. Testes
 
@@ -240,6 +245,8 @@ relator Vinculo_Empregaticio {
 
 O hífen em `Atendimento_Pre-Natal02` é proposital: o lexema não é aceito pela regex de `INSTANCE_NAME`, então este teste também exercita o tratamento de erro léxico (o caractere `-` é descartado e a análise continua).
 
+As quatro phases não têm genset: o analisador cria um genset `disjoint` implícito (coerção). Os gensets de roles chegam com `disjoint`, que é removido.
+
 `Saída`
 
 ```
@@ -253,7 +260,7 @@ Arquivos carregados: Hospital.tonto
 RELATÓRIO DA ANÁLISE SEMÂNTICA (ODPs)
 ======================================================================
 
-[1] Padrões completos identificados (8):
+[1] Padrões completos identificados (12):
   ✔ Role Pattern -> 'FuncionarioDaUBS' (linha 19)  [completo após coerção]
       kind: Pessoa; genset: Paciente_E_Funcionario
   ✔ Role Pattern -> 'Enfermeiro' (linha 20)  [completo após coerção]
@@ -262,6 +269,14 @@ RELATÓRIO DA ANÁLISE SEMÂNTICA (ODPs)
       kind: Pessoa; genset: CargosNaUBS
   ✔ Role Pattern -> 'Paciente' (linha 24)  [completo após coerção]
       kind: Pessoa; genset: Paciente_E_Funcionario
+  ✔ Phase Pattern -> 'Crianca' (linha 14)  [completo após coerção]
+      kind: Pessoa; irmãs: Adolescente, Adulto, Idoso; genset: Pessoa_Phase_implicito
+  ✔ Phase Pattern -> 'Adolescente' (linha 15)  [completo após coerção]
+      kind: Pessoa; irmãs: Crianca, Adulto, Idoso; genset: Pessoa_Phase_implicito
+  ✔ Phase Pattern -> 'Adulto' (linha 16)  [completo após coerção]
+      kind: Pessoa; irmãs: Crianca, Adolescente, Idoso; genset: Pessoa_Phase_implicito
+  ✔ Phase Pattern -> 'Idoso' (linha 17)  [completo após coerção]
+      kind: Pessoa; irmãs: Crianca, Adolescente, Adulto; genset: Pessoa_Phase_implicito
   ✔ Relator Pattern -> 'Consulta_Medica' (linha 75)
       mediações: Paciente, Medico; material: sim
   ✔ Relator Pattern -> 'Vacinacao' (linha 86)
@@ -271,29 +286,21 @@ RELATÓRIO DA ANÁLISE SEMÂNTICA (ODPs)
   ✔ Relator Pattern -> 'Vinculo_Empregaticio' (linha 101)
       mediações: Unidade_Basica_De_Saude, FuncionarioDaUBS; material: sim
 
-[2] Padrões incompletos identificados por sobrecarregamento (4):
-  ~ Phase Pattern -> 'Crianca' (linha 14)
-      kind: Pessoa; irmãs: Adolescente, Adulto, Idoso; genset: -
-      Faltando: genset disjoint
-  ~ Phase Pattern -> 'Adolescente' (linha 15)
-      kind: Pessoa; irmãs: Crianca, Adulto, Idoso; genset: -
-      Faltando: genset disjoint
-  ~ Phase Pattern -> 'Adulto' (linha 16)
-      kind: Pessoa; irmãs: Crianca, Adolescente, Idoso; genset: -
-      Faltando: genset disjoint
-  ~ Phase Pattern -> 'Idoso' (linha 17)
-      kind: Pessoa; irmãs: Crianca, Adolescente, Adulto; genset: -
-      Faltando: genset disjoint
- Dedução [Phase]: 'Crianca' sem genset explícito; inferido genset 'disjoint'.
- Dedução [Phase]: 'Adolescente' sem genset explícito; inferido genset 'disjoint'.
- Dedução [Phase]: 'Adulto' sem genset explícito; inferido genset 'disjoint'.
- Dedução [Phase]: 'Idoso' sem genset explícito; inferido genset 'disjoint'.
+[2] Padrões identificados por sobrecarregamento (0):
+  (nenhum)
 
-[3] Erros semânticos e tratamento por coerção:
- Erro Semântico [Role Pattern] (linha 68): O genset 'Paciente_E_Funcionario' contém roles, mas 'disjoint' não se aplica a roles.
- Erro Semântico [Role Pattern] (linha 64): O genset 'CargosNaUBS' contém roles, mas 'disjoint' não se aplica a roles.
- Coerção [Role]: removido 'disjoint' do genset 'Paciente_E_Funcionario'.
- Coerção [Role]: removido 'disjoint' do genset 'CargosNaUBS'.
+[3] Padrões incompletos (0):
+  (nenhum)
+
+[4] Deduções (1):
+  Dedução [Phase]: Crianca, Adolescente, Adulto, Idoso sem genset explícito sob 'Pessoa'.
+
+[5] Erros semânticos e tratamento por coerção:
+  Erro Semântico [Role Pattern] (linha 68): O genset 'Paciente_E_Funcionario' contém roles, mas 'disjoint' não se aplica a roles.
+  Erro Semântico [Role Pattern] (linha 64): O genset 'CargosNaUBS' contém roles, mas 'disjoint' não se aplica a roles.
+  Coerção [Role]: removido 'disjoint' do genset 'Paciente_E_Funcionario'.
+  Coerção [Role]: removido 'disjoint' do genset 'CargosNaUBS'.
+  Coerção [Phase]: criado genset 'disjoint' implícito 'Pessoa_Phase_implicito' (Pessoa -> Crianca, Adolescente, Adulto, Idoso).
 ======================================================================
 ```
 
@@ -334,7 +341,11 @@ relator Vacinacao {
 `Saída`
 
 ```
-$ python3 main.py testes/Vacinacao.tonto
+~/Projetos/Analizador-Lexico-Tonto-Language$ python3 main.py testes/Vacinacao.tonto
+WARNING: Token 'LPAREN' defined, but not used
+WARNING: Token 'RPAREN' defined, but not used
+WARNING: There are 2 unused tokens
+Generating LALR tables
 
 === COMPILANDO: testes/Vacinacao.tonto ===
 Arquivos carregados: Vacinacao.tonto, Paciente.tonto, FuncionarioDaUBS.tonto, Pessoa.tonto
@@ -347,12 +358,23 @@ RELATÓRIO DA ANÁLISE SEMÂNTICA (ODPs)
   ✔ Relator Pattern -> 'Vacinacao' (linha 29)
       mediações: Enfermeiro, Paciente, Vacina; material: sim
 
-[2] Padrões incompletos identificados por sobrecarregamento (0):
+[2] Padrões identificados por sobrecarregamento (0):
   (nenhum)
 
-[3] Erros semânticos e tratamento por coerção:
- Nenhum erro semântico detectado.
+[3] Padrões incompletos (0):
+  (nenhum)
+
+[4] Deduções (0):
+  (nenhuma)
+
+[5] Erros semânticos e tratamento por coerção:
+  Nenhum erro semântico detectado.
 ======================================================================
+
+ Árvore gráfica gerada com sucesso em: /home/adriam/Projetos/Analizador-Lexico-Tonto-Language/arvore_compilacao.png
+adriam@adriam-IdeaPad-3-15ITL6:~/Projetos/Analizador-Lexico-Tonto-Language$ 
 ```
 
 Apenas o `Relator Pattern` de `Vacinacao` é validado, pois é o único elemento do arquivo principal que define um padrão. As classes importadas servem de contexto.
+
+### 7.3 Teste de sobrecarregamento: `Sobrecarga.tonto`

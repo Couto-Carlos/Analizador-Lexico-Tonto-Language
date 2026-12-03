@@ -1,0 +1,14 @@
+package TesteSobrecarga
+
+kind Pessoa
+kind Medico
+
+phase Crianca specializes Pessoa
+phase Adulto specializes Pessoa
+
+kind Consulta {
+    @mediation [1..*] -- [1] Pessoa
+    @mediation [1..*] -- [1] Medico
+}
+
+@material relation Pessoa [1..*] -- consultado_Por -- [1..*] Medico
