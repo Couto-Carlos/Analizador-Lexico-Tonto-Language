@@ -92,15 +92,17 @@ reserved = {
 
 tokens = [
     'CLASS_NAME', 'RELATION_NAME', 'INSTANCE_NAME', 'NEW_TYPE',
-    'LBRACE', 'RBRACE', 'LBRACKET', 'RBRACKET',
+    'LBRACE', 'RBRACE', 'LBRACKET', 'RBRACKET', 'LPAREN', 'RPAREN',
     'RANGE', 'REL_BI_DIR', 'REL_UNI_DIR', 'ASSOCIATION_LINE', 'STAR', 'AT', 'COLON',
     'NUMBER'
-] + list(set(reserved.values()))
+] + sorted(set(reserved.values()))
 
 t_LBRACE = r'\{'
 t_RBRACE = r'\}'
 t_LBRACKET = r'\['
 t_RBRACKET = r'\]'
+t_LPAREN = r'\('
+t_RPAREN = r'\)'
 t_RANGE = r'\.\.'
 t_REL_BI_DIR = r'<>--'
 t_REL_UNI_DIR = r'--<>'

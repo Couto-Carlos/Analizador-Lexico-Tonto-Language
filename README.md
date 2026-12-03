@@ -1,132 +1,358 @@
-# Analisador Léxico e Sintático para a Linguagem TONTO (Textual Ontology Language)
+# Compilador para a linguagem TONTO
 
-Projeto da disciplina de Compiladores, Sexto Período, UFERSA.
+Projeto da disciplina de Compiladores, 6º período, UFERSA.
+Equipe: Carlos Eduardo Couto de Castro e Adriam Keven Ferreira de Sousa.
 
-## 1. Visão Geral
+O programa lê um arquivo `.tonto` e os arquivos que ele importa, e executa análise léxica (PLY `lex`), análise sintática (PLY `yacc`, LALR) com preenchimento da tabela de símbolos, análise semântica de Padrões de Projeto de Ontologias (ODPs) e geração de um relatório no terminal e da imagem `arvore_compilacao.png`.
 
-Analisador léxico e sintático para a TONTO, uma linguagem textual para especificação de ontologias. O programa lê arquivos `.tonto`, reconhece os construtos da linguagem, preenche uma tabela de símbolos e produz duas saídas:
+## 1. Execução
 
-* **Tabela de síntese:** resumo dos construtos encontrados (pacotes, classes, atributos, relações internas e externas, tipos de dados, enums e gensets), organizados por pacote.
-* **Relatório de erros:** erros léxicos e sintáticos, com arquivo, linha, coluna e sugestão de tratamento.
+```bash
+git clone https://github.com/Couto-Carlos/Analizador-Lexico-Tonto-Language
+cd Analizador-Lexico-Tonto-Language
 
-## 2. Equipe
-
-* Carlos Eduardo Couto de Castro
-* Adriam Keven Ferreira de Sousa
-
-## 3. Tecnologias
-
-* **Python 3.x**
-* **PLY (Python Lex-Yacc)**: `ply.lex` para o léxico e `ply.yacc` para o sintático.
-
-## 4. Estrutura do Projeto
+pip install ply 
+python main.py testes/Hospital.tonto #exemplo
+```
 
 | Arquivo | Função |
 |---|---|
-| `analisador_lexico.py` | Reconhecimento dos tokens e identificação de erros léxicos |
-| `analisador_sintatico.py` | Regras da gramática e preenchimento da tabela de símbolos |
-| `tabela_simbolos.py` | Implementação da tabela de símbolos e dos escopos |
-| `main.py` | Execução das análises e apresentação dos resultados |
+| `analisador_lexico.py` | tokens, expressões regulares, palavras reservadas |
+| `analisador_sintatico.py` | gramática e ações que preenchem a tabela |
+| `carregador.py` | lê o arquivo principal e os `import`s (um `.tonto` por pacote importado, na mesma pasta) |
+| `tabela_simbolos.py` | tabelas de símbolos encadeadas por escopo |
+| `analisador_semantico.py` | validação dos ODPs, coerção e dedução |
+| `gerador_arvore.py` | árvore gráfica das tabelas |
+| `main.py` | execução e relatório |
 
-## 5. Configuração do Ambiente
+## 2. Análise léxica
 
-Para executar este projeto, é necessário ter o Python 3 instalado e a biblioteca PLY.
+Os identificadores são distinguidos pela forma do lexema: maiúscula inicial para classes, pacotes e gensets; minúscula inicial para atributos, relações e palavras reservadas; final em dígito para indivíduos de enum; final em `DataType` para novos tipos.
 
-**1. Clone o repositório:**
-```bash
-git clone [https://github.com/](https://github.com/)[SEU-USUARIO]/[NOME-DO-REPOSITORIO].git
-cd [NOME-DO-REPOSITORIO]
-```
+| Token | Expressão regular | Exemplo |
+|---|---|---|
+| `NUMBER` | `\d+` | `1` |
+| `INSTANCE_NAME` | `[a-zA-Z][a-zA-Z_]*[0-9]+` | `Blue1` |
+| `NEW_TYPE` | `[a-zA-Z]+DataType` | `AddressDataType` |
+| `CLASS_NAME` | `[A-Z][a-zA-Z_]*` | `Person` |
+| `RELATION_NAME` | `functional\-complexes\|[a-z][a-zA-Z_]*` | `birthDate` |
+| `RANGE` | `\.\.` | `..` |
+| `REL_BI_DIR` / `REL_UNI_DIR` / `ASSOCIATION_LINE` | `<>--` / `--<>` / `\-\-` | |
+| `LBRACE RBRACE LPAREN RPAREN LBRACKET RBRACKET STAR AT COLON` | `\{ \} \( \) \[ \] \* @ :` | |
 
-O projeto depende apenas da biblioteca ply. Você pode instalá-la diretamente:
-```bash
-pip install ply
-```
+Ignorados: espaço, tab, `\r`, vírgula e comentários `//...`.
 
-## 6. Construtos Reconhecidos
+**Prioridade.** O `re` do Python escolhe a primeira alternativa que casa, não a mais longa. As funções valem na ordem do arquivo (`NUMBER`, `INSTANCE_NAME`, `NEW_TYPE`, `CLASS_NAME`, `RELATION_NAME`); as regras em string são ordenadas pelo tamanho da regex, com empate pela ordem de declaração. Por isso `REL_UNI_DIR` é declarada antes de `ASSOCIATION_LINE`.
 
-* Pacotes (`package Nome { ... }`) e importações (`import Nome`)
-* Classes com estereótipo (`kind Person { ... }`), com atributos e relações internas
-* Classes enumeradas (`enum Cor { Vermelho1 Verde2 }`)
-* Relações internas e externas às classes
-* Novos tipos de dados (nomes terminados em `DataType`), baseados em `number`, `string`, `boolean`, `date`, `time` e `datetime`
-* Conjuntos de generalização (`genset Geral: Especifica1 Especifica2`)
+**Palavras reservadas.** Todo lexema minúsculo casa em `RELATION_NAME`; a função consulta o dicionário `reserved` e troca o tipo do token quando a palavra está nele.
 
-## 7. Implementação da Tabela de Símbolos
+| Tipo | Palavras |
+|---|---|
+| `STEREOTYPE_CLASS` | `event situation process category mixin phaseMixin roleMixin historicalRoleMixin kind collective quantity quality mode intrisicMode extrinsicMode subkind phase role historicalRole relator` |
+| `STEREOTYPE_RELATION` | `material derivation comparative mediation characterization externalDependence componentOf memberOf subCollectionOf subQualityOf instantiation termination participational participation historicalDependence creation manifestation bringsAbout triggers composition aggregation inherence value formal constitution` |
+| estruturais | `package import datatype enum of specializes relation genset where general specifics` |
+| `GENSET_MOD` | `disjoint complete overlapping incomplete` |
+| `NATIVE_TYPE` | `number int string boolean date time datetime` |
+| `META_ATTRIBUTE` | `ordered const derived subsets redefines` |
+| `RESERVED_WORD` | `functional-complexes` |
 
-A tabela está em `tabela_simbolos.py`, na classe `TabelaSimbolos`. Cada **escopo** possui sua própria tabela de dispersão, implementada com o `dict` do Python e são encadeados.
+**Erros léxicos.** `t_error` imprime linha, caractere e sugestão, e descarta o caractere (`skip(1)`). A análise continua depois do erro.
 
-```
-global
- └── package UniversitySystem
-      ├── class Person
-      │    └── atributos e relações internas
-      └── relation isEnrolledIn
-```
+## 3. Análise sintática
 
-**Campos de `TabelaSimbolos`**
-
-* `tabela`: o `dict` do escopo (nome -> símbolo)
-* `prev`: escopo pai (`None` no global)
-* `nome` e `tipo`: identificação do escopo (`global`, `package`, `class`, `relation` ou `enum`)
-* `imports`: pacotes importados naquele escopo
-
-**Operações**
-
-* `put(chave, simbolo)`: insere no escopo atual; se o nome já existir ali, não insere e retorna `False`
-* `novo_escopo(nome, tipo)`: cria um escopo filho
-* `percorrer(escopo)`: percorre os símbolos, inclusive os dos escopos internos
-
-**Colisões de nomes:** nomes repetidos no mesmo escopo não são sobrescritos (`put` recusa). Nomes iguais em escopos diferentes não colidem, pois cada escopo tem seu próprio `dict` (por exemplo, o atributo `name` de `Person` e o de `University`).
-
-**Uso pelo parser:** o parser mantém o `escopo_atual`. `abrir_escopo` cria e entra em um escopo filho ao reconhecer pacote, classe, relação com corpo ou enum; `fechar_escopo` volta ao escopo pai; `inserir` grava cada símbolo no escopo corrente; `resetar_escopo` retorna ao global antes de cada arquivo. O léxico não altera a tabela.
-
-**Uso na saída:** a tabela de síntese é gerada percorrendo a tabela (`percorrer`), contando e listando os símbolos por pacote e por classe. A análise é baseada na tabela de símbolos.
-
-## 8.Analisador Semântico e Validação de ODPs
-
-O analisador semântico valida os **Padrões de Projeto de Ontologias (*Ontology Design Patterns - ODPs*)** propostos na especificação da linguagem TONTO[cite: 1, 2]:
-1. **Subkind Pattern**: Validação de subkinds especializados de um kind, exigindo restrição `disjoint` nos gensets[cite: 2].
-2. **Role Pattern**: Validação de papéis (*roles*) vinculados a classes base.
-3. **Phase Pattern**: Validação de fases temporais (*phases*), onde o modificador `disjoint` é obrigatório por restrição semântica[cite: 3].
-4. **Relator Pattern**: Verificação de classes de relatores com ligações de `@mediation` e relações `@material`[cite: 3].
-5. **Mode Pattern**: Análise de propriedades modais com `@characterization` e `@externalDependence`[cite: 3].
-6. **RoleMixin Pattern**: Verificação de mixins de papéis em taxonomias complexas[cite: 3].
-
-### Mecanismos Implementados:
-- **Relatório Unificado**: Agrupa padrões encontrados, erros contextuais e rastreamento de linhas.
-- **Correção por Coerção**: Aplica ajustes automáticos em restrições lógicas mal formadas nos gensets (ex: remoção/adição de `disjoint` em fases e papéis).
-- **Dedução de Padrões Incompletos**: Utiliza inferência de escopo para completar relações ou gensets implícitos ausentes no código-fonte.
-
-
-## 9. Tratamento de Erros
-
-* **Erros léxicos:** ocorrem quando o analisador encontra caracteres que não pertencem à linguagem.
-* **Erros sintáticos:** ocorrem quando os elementos do arquivo não seguem as regras da gramática.
-
-## 10. Exemplo de Saída
+Gramática LALR com 94 produções (numeradas em `parser.out`, gerado por `debug=True`):
 
 ```
-Analisando: testes/pessoa.tonto
-
-============================================================
-TABELA DE SÍNTESE (CONSTRUTOS TONTO)
-============================================================
-Pacotes: 1 | Classes: 5 | Atributos: 4
-Relações internas: 0 | externas: 0 | Datatypes: 0 | Enums: 0 | Gensets: 0
-------------------------------------------------------------
-
-Pacote Pessoa  [testes/pessoa.tonto]
-  Classe Pessoa [kind]
-      atributos: nome: string [1], endereco: string [1], cpf: string [1], data_nascimento: date [1]
-  Classe Crianca [phase] especializa Pessoa
-  Classe Adolescente [phase] especializa Pessoa
-  Classe Adulto [phase] especializa Pessoa
-  Classe Idoso [phase] especializa Pessoa
-============================================================
-
-============================================================
-RELATÓRIO DE ERROS E SUGESTÕES DE TRATAMENTO
-============================================================
-Nenhum erro encontrado.
+program      ::= import* package+ | ε
+package      ::= 'package' CLASS_NAME ( '{' statement* '}' | statement* )
+statement    ::= class | datatype | enum | genset | external_rel
+class        ::= STEREOTYPE_CLASS CLASS_NAME ('of' (RESERVED_WORD|RELATION_NAME))?
+                 ('specializes' CLASS_NAME+)? ( '{' member* '}' )?
+member       ::= attribute | internal_rel
+attribute    ::= attr_name ':' type_ref card? ( '{' meta+ '}' )?
+card         ::= '[' bound ('..' bound)? ']'      bound ::= NUMBER | '*'
+rel_tail     ::= rel_symbol card? CLASS_NAME
+               | rel_symbol RELATION_NAME rel_symbol card? CLASS_NAME
+internal_rel ::= '@' STEREOTYPE_RELATION card? rel_tail | rel_tail
+external_rel ::= ('@' STEREOTYPE_RELATION)? 'relation' CLASS_NAME card? rel_tail
+datatype     ::= 'datatype' (CLASS_NAME|NEW_TYPE) ( '{' attribute* '}' )?
+enum         ::= 'enum' (CLASS_NAME|NEW_TYPE) ( '{' instance* '}' )?
+genset       ::= GENSET_MOD* 'genset' CLASS_NAME
+                 ( '{' ('general' CLASS_NAME | 'specifics' CLASS_NAME+)+ '}'
+                 | 'where' CLASS_NAME+ 'specializes' CLASS_NAME )
 ```
+
+Detalhes do dialeto: chaves de pacote e de classe são opcionais; a cardinalidade de origem vem antes do símbolo e a de destino depois (`@mediation [1..*] -- [1] Student`); relações nomeadas usam `-- nome --`; estereótipos e tipos nativos podem ser nomes de atributo.
+
+**Erros sintáticos.** O primeiro erro encerra a análise e informa arquivo, linha, coluna, token e sugestão (que varia conforme o escopo em que o erro ocorreu).
+
+## 4. Imports
+
+`import Nome` carrega o arquivo `Nome.tonto`, que deve estar na mesma pasta do arquivo principal (maiúsculas e minúsculas são ignoradas no nome do arquivo). O `package` declarado dentro dele deve ter o mesmo nome usado no `import`, porque é por esse nome que as classes importadas são localizadas.
+
+O `carregador.py` funciona assim:
+
+1. reinicia o `Ambiente` e começa pelo arquivo principal;
+2. lê cada arquivo com o mesmo `Ambiente`, de modo que todos os pacotes ficam na mesma tabela global;
+3. a cada arquivo lido, registra os seus `import`s e enfileira os arquivos correspondentes;
+4. cada arquivo é lido uma única vez, então imports repetidos ou circulares não causam laço infinito;
+5. se um `.tonto` importado não existe, o import vai para `ambiente.nao_resolvidos` (sem mensagem de erro);
+6. um erro sintático em qualquer arquivo interrompe o carregamento;
+7. só depois de ler todos os arquivos é executado `verificar_usos()`.
+
+## 5. Tabela de símbolos
+
+Cada bloco (global, pacote, classe, datatype, enum) tem sua tabela, ligada à do bloco externo por `prev`. `put` recusa nomes repetidos no mesmo escopo; `get` busca do escopo mais interno para o mais externo. O `Ambiente` guarda o ponteiro para a tabela atual (`entrar` / `sair`).
+
+Os usos de nomes são anotados durante o parsing e consultados no final (`verificar_usos`), o que permite citar classes declaradas mais adiante. Relações sem nome usam a chave `<relacaoN>` e gensets usam `genset:Nome`.
+
+Com imports, cada símbolo guarda o `arquivo` em que foi declarado, e `verificar_usos` roda depois de carregar todos os arquivos. Um uso que não é resolvido pela cadeia `prev` é procurado nas classes, tipos e enums dos pacotes importados pelo arquivo que contém o uso. Um pacote não resolve o uso de uma classe de mesmo nome.
+
+## 6. Análise semântica
+
+| Padrão | Verificação | Tratamento |
+|---|---|---|
+| Subkind | ancestral `kind`; genset `disjoint` | coerção força `disjoint`; sem genset, dedução |
+| Role | ancestral kind; genset sem disjoint (exceto o genset cujo geral é um roleMixin) | erro e coerção removem `disjoint` |
+| Phase | ancestral `kind`; phase irmã; genset `disjoint` | coerção força `disjoint` |
+| Relator | ao menos duas `@mediation`; `@material` entre os mediados | coerção cria a material implícita |
+| Mode | `@characterization` e `@externalDependence` | erro por relação ausente |
+| RoleMixin | ao menos duas roles de kinds diferentes; o genset do mixin pode ser disjoint | erro |
+
+- **Coerção:** correção aplicada à tabela em memória.
+- **Dedução:** padrão inferido quando o código usa o comportamento sem declarar o estereótipo (por exemplo, `@mediation` em classe que não é `relator`). Também é usada quando um ancestral vem de um import não resolvido e a verificação não é possível.
+- **Escopo da validação:** os padrões são validados apenas para os elementos do arquivo principal. As classes dos arquivos importados servem de contexto (ancestrais, kinds, gensets).
+
+## 7. Testes
+
+Arquivos em `testes/`.
+
+### 7.1 Teste sem import: `Hospital.tonto`
+
+```
+package Hospital
+
+kind Unidade_Basica_De_Saude
+kind Pessoa {
+    nome : string [1]
+    endereco : string [1]
+    cpf : string [1]
+    data_nascimento : date [1]
+}
+kind Vacina {
+    tipo_De_Vacina : Tipo_De_Vacina
+}
+
+phase Crianca specializes Pessoa
+phase Adolescente specializes Pessoa
+phase Adulto specializes Pessoa
+phase Idoso specializes Pessoa
+
+role FuncionarioDaUBS specializes Pessoa 
+role Enfermeiro specializes FuncionarioDaUBS
+role Medico specializes FuncionarioDaUBS {
+    especialidade : Especialidade
+}
+role Paciente specializes Pessoa {
+    tipo_Sanguineo : TipoSanguineo
+    numero_Prontuario : number
+    numero_CNS : string
+}
+
+enum Especialidade {
+    Clinico_Geral01,
+    Pediatra02,
+    Ginecologista03,
+    Dentista04
+}
+enum TipoSanguineo {
+    A_Plus01,
+    A_Minus02,
+    B_Plus03,
+    B_Minus04,
+    AB_Plus05,
+    AB_Minus06, 
+    O_Plus07,
+    O_Minus08
+}
+enum Tipo_De_Consulta {
+    Acompanhamento_Pediatrico01,
+    Atendimento_Pre-Natal02,
+    Atendimento_Odontologico03,
+    Consulta_Clinica_Geral04
+}
+enum Tipo_De_Vacina {
+    Covid01,
+    FebreAmarela02,
+    Tetano03,
+    Influenza04
+}
+enum Tipo_De_Vinculo {
+    Estatuario01,
+    CLT02,
+    Temporario03
+}
+
+disjoint complete genset CargosNaUBS {
+    general FuncionarioDaUBS
+    specifics Enfermeiro, Medico
+}
+disjoint complete genset Paciente_E_Funcionario {
+    general Pessoa
+    specifics Paciente, FuncionarioDaUBS
+}
+
+@material relation Paciente [1..*] -- consultado_Por -- [1..*] Medico
+
+relator Consulta_Medica {
+    tipo_De_Consulta : Tipo_De_Consulta
+
+    @mediation [1..*] -- [1] Paciente
+    @mediation [1..*] -- [1] Medico
+}
+
+@material relation Enfermeiro [1..*] -- verifica -- [1..*] Vacina
+@material relation Paciente [1..*] -- vacinado_Por -- [1..*] Enfermeiro
+@material relation Paciente [1..*] -- imunizado_Com -- [1..*] Vacina
+
+relator Vacinacao {
+    @mediation [1..*] -- [1] Enfermeiro
+    @mediation [1..*] -- [1] Paciente
+    @mediation [1..*] -- [1..*] Vacina
+}
+
+@material relation Paciente [1..*] -- atendido_Em --  [1..*] Unidade_Basica_De_Saude
+
+relator Servico_Basico_De_Saude {
+    @mediation [1..*] -- [1..*] Unidade_Basica_De_Saude
+    @mediation [1..*] -- [1..*] Paciente
+}
+
+@material relation FuncionarioDaUBS [1..*] -- trabalha_Em -- [1] Unidade_Basica_De_Saude
+
+relator Vinculo_Empregaticio {
+    tipo_De_Vinculo : Tipo_De_Vinculo
+    
+    @mediation [1..*] -- [1] Unidade_Basica_De_Saude
+    @mediation [1..*] -- [1..*] FuncionarioDaUBS
+}
+```
+
+O hífen em `Atendimento_Pre-Natal02` é proposital: o lexema não é aceito pela regex de `INSTANCE_NAME`, então este teste também exercita o tratamento de erro léxico (o caractere `-` é descartado e a análise continua).
+
+`Saída`
+
+```
+$ python3 main.py testes/Hospital.tonto
+
+=== COMPILANDO: testes/Hospital.tonto ===
+ERRO: Linha 48: caractere inválido '-'. verifique se o símbolo pertence à linguagem e, se não, exclua-o.
+Arquivos carregados: Hospital.tonto
+
+======================================================================
+RELATÓRIO DA ANÁLISE SEMÂNTICA (ODPs)
+======================================================================
+
+[1] Padrões completos identificados (8):
+  ✔ Role Pattern -> 'FuncionarioDaUBS' (linha 19)  [completo após coerção]
+      kind: Pessoa; genset: Paciente_E_Funcionario
+  ✔ Role Pattern -> 'Enfermeiro' (linha 20)  [completo após coerção]
+      kind: Pessoa; genset: CargosNaUBS
+  ✔ Role Pattern -> 'Medico' (linha 21)  [completo após coerção]
+      kind: Pessoa; genset: CargosNaUBS
+  ✔ Role Pattern -> 'Paciente' (linha 24)  [completo após coerção]
+      kind: Pessoa; genset: Paciente_E_Funcionario
+  ✔ Relator Pattern -> 'Consulta_Medica' (linha 75)
+      mediações: Paciente, Medico; material: sim
+  ✔ Relator Pattern -> 'Vacinacao' (linha 86)
+      mediações: Enfermeiro, Paciente, Vacina; material: sim
+  ✔ Relator Pattern -> 'Servico_Basico_De_Saude' (linha 94)
+      mediações: Unidade_Basica_De_Saude, Paciente; material: sim
+  ✔ Relator Pattern -> 'Vinculo_Empregaticio' (linha 101)
+      mediações: Unidade_Basica_De_Saude, FuncionarioDaUBS; material: sim
+
+[2] Padrões incompletos identificados por sobrecarregamento (4):
+  ~ Phase Pattern -> 'Crianca' (linha 14)
+      kind: Pessoa; irmãs: Adolescente, Adulto, Idoso; genset: -
+      Faltando: genset disjoint
+  ~ Phase Pattern -> 'Adolescente' (linha 15)
+      kind: Pessoa; irmãs: Crianca, Adulto, Idoso; genset: -
+      Faltando: genset disjoint
+  ~ Phase Pattern -> 'Adulto' (linha 16)
+      kind: Pessoa; irmãs: Crianca, Adolescente, Idoso; genset: -
+      Faltando: genset disjoint
+  ~ Phase Pattern -> 'Idoso' (linha 17)
+      kind: Pessoa; irmãs: Crianca, Adolescente, Adulto; genset: -
+      Faltando: genset disjoint
+ Dedução [Phase]: 'Crianca' sem genset explícito; inferido genset 'disjoint'.
+ Dedução [Phase]: 'Adolescente' sem genset explícito; inferido genset 'disjoint'.
+ Dedução [Phase]: 'Adulto' sem genset explícito; inferido genset 'disjoint'.
+ Dedução [Phase]: 'Idoso' sem genset explícito; inferido genset 'disjoint'.
+
+[3] Erros semânticos e tratamento por coerção:
+ Erro Semântico [Role Pattern] (linha 68): O genset 'Paciente_E_Funcionario' contém roles, mas 'disjoint' não se aplica a roles.
+ Erro Semântico [Role Pattern] (linha 64): O genset 'CargosNaUBS' contém roles, mas 'disjoint' não se aplica a roles.
+ Coerção [Role]: removido 'disjoint' do genset 'Paciente_E_Funcionario'.
+ Coerção [Role]: removido 'disjoint' do genset 'CargosNaUBS'.
+======================================================================
+```
+
+### 7.2 Teste com import: `Vacinacao.tonto`
+
+`Vacinacao.tonto` importa `Paciente` e `FuncionarioDaUBS`; ambos importam `Pessoa`. Os quatro arquivos ficam em `testes/`, e cada um declara um `package` com o mesmo nome do arquivo.
+
+```
+import Paciente
+import FuncionarioDaUBS
+
+package Vacinacao
+
+kind Vacina {
+    tipo_De_Vacina : Tipo_De_Vacina
+}
+
+enum Tipo_De_Vacina {
+    Covid01,
+    FebreAmarela02,
+    Tetano03,
+    Influenza04
+}
+
+@material relation Enfermeiro [1..*] -- verifica -- [1..*] Vacina
+@material relation Paciente [1..*] -- vacinado_Por -- [1..*] Enfermeiro
+@material relation Paciente [1..*] -- imunizado_Com -- [1..*] Vacina
+
+relator Vacinacao {
+    @mediation [1..*] -- [1] Enfermeiro
+    @mediation [1..*] -- [1] Paciente
+    @mediation [1..*] -- [1..*] Vacina
+}
+```
+
+`Enfermeiro` é declarado em `FuncionarioDaUBS.tonto` e `Paciente` em `Paciente.tonto`, e por isso as referências a eles são resolvidas pelos imports.
+
+`Saída`
+
+```
+$ python3 main.py testes/Vacinacao.tonto
+
+=== COMPILANDO: testes/Vacinacao.tonto ===
+Arquivos carregados: Vacinacao.tonto, Paciente.tonto, FuncionarioDaUBS.tonto, Pessoa.tonto
+
+======================================================================
+RELATÓRIO DA ANÁLISE SEMÂNTICA (ODPs)
+======================================================================
+
+[1] Padrões completos identificados (1):
+  ✔ Relator Pattern -> 'Vacinacao' (linha 29)
+      mediações: Enfermeiro, Paciente, Vacina; material: sim
+
+[2] Padrões incompletos identificados por sobrecarregamento (0):
+  (nenhum)
+
+[3] Erros semânticos e tratamento por coerção:
+ Nenhum erro semântico detectado.
+======================================================================
+```
+
+Apenas o `Relator Pattern` de `Vacinacao` é validado, pois é o único elemento do arquivo principal que define um padrão. As classes importadas servem de contexto.

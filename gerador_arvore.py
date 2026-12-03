@@ -1,13 +1,30 @@
 # gerador_arvore.py
 import os
+import re
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch
 
+# (cor de fundo, cor do texto) por categoria de símbolo
+CORES = {
+    "global":    ("#1E293B", "#FFFFFF"),
+    "package":   ("#0369A1", "#FFFFFF"),
+    "class":     ("#0F766E", "#FFFFFF"),
+    "datatype":  ("#7C3AED", "#FFFFFF"),
+    "enum":      ("#B45309", "#FFFFFF"),
+    "attribute": ("#CCFBF1", "#134E4A"),
+    "relation":  ("#E2E8F0", "#0F172A"),
+    "instance":  ("#FEF3C7", "#78350F"),
+    "genset":    ("#FEF3C7", "#78350F"),
+}
+MAX_FOLHAS = 8
+
 
 class GeradorArvoreGrafica:
-    def __init__(self, nome_arquivo, tabela_simbolos, resultado_semantico):
+    def __init__(self, nome_arquivo, ambiente, resultado_semantico):
         self.nome_arquivo = os.path.basename(nome_arquivo)
-        self.tabela = tabela_simbolos.tabela
+        self.raiz_tabelas = ambiente.raiz
         self.resultado = resultado_semantico
 
     def _medir_caixa(self, titulo):
@@ -17,143 +34,84 @@ class GeradorArvoreGrafica:
         altura = 0.55 + len(linhas) * 0.28
         return largura, altura
 
-    def _construir_estrutura(self):
-        pacotes = list(self.tabela.get("packages", {}).keys())
-        nome_pacote = pacotes[0] if pacotes else "global"
+    # árvore de tabelas
+    def _no_tabela(self, escopo, simbolo=None):
+        """Nó de uma tabela: filhos = tabelas aninhadas + símbolos simples."""
+        tipo = escopo.tipo
+        cor, texto = CORES.get(tipo, ("#334155", "#FFFFFF"))
+        if tipo == "global":
+            titulo = f"Tabela global\n[{self.nome_arquivo}]"
+        else:
+            titulo = f"Tabela: {escopo.nome}\n<{tipo}>"
+            if simbolo and simbolo.get("estereotipo"):
+                titulo = f"Tabela: {escopo.nome}\n<<{simbolo['estereotipo']}>>"
+        no = {"titulo": titulo, "cor": cor, "texto": texto, "filhos": []}
 
-        raiz = {
-            "titulo": f"Compilação TONTO\n[{self.nome_arquivo}]\nPacote: {nome_pacote}",
-            "cor": "#1E293B",
-            "texto": "#FFFFFF",
-            "filhos": []
-        }
+        folhas = []
+        for chave, s in escopo.tabela.items():
+            if "escopo" in s:
+                no["filhos"].append(self._no_tabela(s["escopo"], s))
+            else:
+                folhas.append(s)
 
-        # 1. Tipos de Dados / Enums
-        tipos = self.tabela.get("types", {})
-        no_tipos = {
-            "titulo": f"Tipos de Dados\n({len(tipos)} itens)",
-            "cor": "#0369A1",
-            "texto": "#FFFFFF",
-            "filhos": [
-                {
-                    "titulo": f"{nome}\n({dados.get('kind', 'type')})",
-                    "cor": "#E0F2FE",
-                    "texto": "#0C4A6E",
-                    "filhos": []
-                }
-                for nome, dados in tipos.items()
-            ]
-        }
-        raiz["filhos"].append(no_tipos)
+        for s in folhas[:MAX_FOLHAS]:
+            cor_f, texto_f = CORES.get(s["categoria"], ("#E2E8F0", "#0F172A"))
+            rotulo = s.get("nome") or s.get("estereotipo") or "(relação)"
+            detalhe = s.get("tipo_dado") or s.get("estereotipo") or s["categoria"]
+            if s["categoria"] == "relation" and s.get("alvo"):
+                detalhe = f"-> {s['alvo']}"
+            no["filhos"].append({"titulo": f"{rotulo}\n({detalhe})",
+                                 "cor": cor_f, "texto": texto_f, "filhos": []})
+        if len(folhas) > MAX_FOLHAS:
+            no["filhos"].append({"titulo": f"+{len(folhas) - MAX_FOLHAS}\nsímbolos",
+                                 "cor": "#F1F5F9", "texto": "#475569", "filhos": []})
+        return no
 
-        # 2. Classes por Estereótipo
-        classes = self.tabela.get("classes", {})
-        por_estereotipo = {}
-        for nome_cls, dados in classes.items():
-            st = dados.get("stereotype") or "sem_estereotipo"
-            por_estereotipo.setdefault(st, []).append(nome_cls)
+    # ramo da semântica
+    @staticmethod
+    def _rotulo(texto, prefixo):
+        """Rótulo do nó: tipo da mensagem + elemento citado entre aspas."""
+        tag = texto.split(":")[0].replace(f"{prefixo} ", f"{prefixo}\n")
+        alvo = re.search(r"'([^']+)'", texto)
+        if alvo:
+            tag += f"\n{alvo.group(1)}"
+        return tag
 
-        no_classes = {
-            "titulo": f"Classes ({len(classes)})\nEstereótipos",
-            "cor": "#0F766E",
-            "texto": "#FFFFFF",
-            "filhos": [
-                {
-                    "titulo": f"<<{st}>>\n{', '.join(lista[:2])}{' ...' if len(lista) > 2 else ''}",
-                    "cor": "#CCFBF1",
-                    "texto": "#134E4A",
-                    "filhos": []
-                }
-                for st, lista in por_estereotipo.items()
-            ]
-        }
-        raiz["filhos"].append(no_classes)
-
-        # 3. Relações / Atributos (amostra da Tabela de Síntese)
-        relacoes = self.tabela.get("relations", {})
-        no_relacoes = {
-            "titulo": f"Relações & Atributos\n({len(relacoes)} itens)",
-            "cor": "#334155",
-            "texto": "#FFFFFF",
-            "filhos": [
-                {
-                    "titulo": f"{r_nome}\n({r_dados.get('stereotype') or r_dados.get('tipo', 'rel')})",
-                    "cor": "#E2E8F0",
-                    "texto": "#0F172A",
-                    "filhos": []
-                }
-                for r_nome, r_dados in list(relacoes.items())[:8]
-            ]
-        }
-        raiz["filhos"].append(no_relacoes)
-
-        # 4. Gensets
-        gensets = self.tabela.get("gensets", {})
-        no_gensets = {
-            "titulo": f"Gensets\n({len(gensets)} conjuntos)",
-            "cor": "#B45309",
-            "texto": "#FFFFFF",
-            "filhos": [
-                {
-                    "titulo": f"{g_nome}\n{', '.join(dados.get('modificadores') or ['sem_mod'])}",
-                    "cor": "#FEF3C7",
-                    "texto": "#78350F",
-                    "filhos": []
-                }
-                for g_nome, dados in gensets.items()
-            ]
-        }
-        raiz["filhos"].append(no_gensets)
-
-        # 5. Análise Semântica (ODPs, Coerções e Deduções)
+    def _no_semantica(self):
         padroes = self.resultado.get("padroes", [])
-        coercoes = self.resultado.get("coercoes", [])
-        deducoes = self.resultado.get("deducoes", [])
-
-        filhos_odp = []
+        filhos = []
         for p in padroes:
             linha = f" (L.{p['linha']})" if p.get("linha") else ""
-            filhos_odp.append({
-                "titulo": f"{p['padrao']}\n{p['elemento']}{linha}",
-                "cor": "#EDE9FE",
-                "texto": "#4C1D95",
-                "filhos": []
-            })
+            if p["completo"]:
+                marca, cor, texto = ("✔ coerção" if p["coagido"] else "✔ completo"), "#DCFCE7", "#14532D"
+            else:
+                marca, cor, texto = "~ incompleto", "#FFEDD5", "#7C2D12"
+            filhos.append({"titulo": f"{p['padrao']}\n{p['elemento']}{linha}\n{marca}",
+                           "cor": cor, "texto": texto, "filhos": []})
+        for c in self.resultado.get("coercoes", []):
+            filhos.append({"titulo": self._rotulo(c, "Coerção"),
+                           "cor": "#FEE2E2", "texto": "#7F1D1D", "filhos": []})
+        for d in self.resultado.get("deducoes", []):
+            filhos.append({"titulo": self._rotulo(d, "Dedução"),
+                           "cor": "#FEF9C3", "texto": "#713F12", "filhos": []})
+        erros = self.resultado.get("erros", [])
+        if erros:
+            filhos.append({"titulo": f"Erros\n({len(erros)})", "cor": "#FECACA",
+                           "texto": "#7F1D1D", "filhos": []})
+        return {"titulo": f"Semântica ODPs\n({len(padroes)} padrões)",
+                "cor": "#6D28D9", "texto": "#FFFFFF", "filhos": filhos}
 
-        for c in coercoes:
-            tag = c.split(":")[0].replace("Coerção ", "Coerção\n")
-            filhos_odp.append({
-                "titulo": tag,
-                "cor": "#FEE2E2",
-                "texto": "#7F1D1D",
-                "filhos": []
-            })
-
-        for d in deducoes:
-            tag = d.split(":")[0].replace("Dedução Semântica ", "Dedução\n")
-            filhos_odp.append({
-                "titulo": tag,
-                "cor": "#FEF9C3",
-                "texto": "#713F12",
-                "filhos": []
-            })
-
-        no_semantica = {
-            "titulo": f"Semântica ODPs\n({len(padroes)} padrões)",
-            "cor": "#6D28D9",
-            "texto": "#FFFFFF",
-            "filhos": filhos_odp
-        }
-        raiz["filhos"].append(no_semantica)
-
+    def _construir_estrutura(self):
+        raiz = self._no_tabela(self.raiz_tabelas)
+        raiz["filhos"].append(self._no_semantica())
         return raiz
 
+    # layout
     def _largura_subarvore(self, no, margem=0.65):
         largura_propria, _ = self._medir_caixa(no["titulo"])
         if not no["filhos"]:
             no["_largura_sub"] = largura_propria + margem
             return no["_largura_sub"]
-
         soma_filhos = sum(self._largura_subarvore(f, margem=margem) for f in no["filhos"])
         no["_largura_sub"] = max(largura_propria + margem, soma_filhos)
         return no["_largura_sub"]
@@ -162,7 +120,7 @@ class GeradorArvoreGrafica:
         largura_sub = no["_largura_sub"]
         x_centro = x_esquerda + largura_sub / 2.0
         y = -nivel * espacamento_y
-        posicoes.append((x_centro, y, no))
+        posicoes.append((x_centro, y, no, nivel))
 
         if no["filhos"]:
             soma_filhos = sum(f["_largura_sub"] for f in no["filhos"])
@@ -178,55 +136,42 @@ class GeradorArvoreGrafica:
         raiz = self._construir_estrutura()
         largura_total = self._largura_subarvore(raiz, margem=0.75)
 
-        posicoes = []
-        arestas = []
+        posicoes, arestas = [], []
         espacamento_y = 2.4
         self._posicionar_nos(raiz, 0.0, 0, espacamento_y, posicoes, arestas)
+        max_nivel = max(n for _, _, _, n in posicoes)
 
         fig_w = max(18, largura_total * 0.72)
-        fig_h = 9.5
+        fig_h = max(7, (max_nivel + 1) * 2.2 + 1.5)
         fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=150)
         ax.set_facecolor("#F8FAFC")
         fig.patch.set_facecolor("#F8FAFC")
 
         for (x1, y1), (x2, y2) in arestas:
             ym = (y1 + y2) / 2.0
-            ax.plot([x1, x1, x2, x2], [y1, ym, ym, y2], color="#94A3B8", linewidth=1.5, zorder=1)
+            ax.plot([x1, x1, x2, x2], [y1, ym, ym, y2],
+                    color="#94A3B8", linewidth=1.5, zorder=1)
 
         min_y = 0.0
-        for x, y, no in posicoes:
+        for x, y, no, _ in posicoes:
             box_w, box_h = self._medir_caixa(no["titulo"])
             min_y = min(min_y, y - box_h / 2.0)
-
-            caixa = FancyBboxPatch(
-                (x - box_w / 2.0, y - box_h / 2.0),
-                box_w,
-                box_h,
+            ax.add_patch(FancyBboxPatch(
+                (x - box_w / 2.0, y - box_h / 2.0), box_w, box_h,
                 boxstyle="round,pad=0.06,rounding_size=0.12",
-                facecolor=no["cor"],
-                edgecolor="#475569",
-                linewidth=1.1,
-                zorder=2
-            )
-            ax.add_patch(caixa)
-            ax.text(
-                x, y, no["titulo"],
-                ha="center", va="center",
-                fontsize=8.0, fontweight="bold",
-                color=no["texto"], zorder=3
-            )
+                facecolor=no["cor"], edgecolor="#475569", linewidth=1.1, zorder=2))
+            ax.text(x, y, no["titulo"], ha="center", va="center",
+                    fontsize=8.0, fontweight="bold", color=no["texto"], zorder=3)
 
         ax.set_xlim(-0.8, largura_total + 0.8)
         ax.set_ylim(min_y - 0.6, 1.3)
         ax.axis("off")
-        plt.title(
-            f"Árvore de Compreensão do Compilador TONTO — {self.nome_arquivo}",
-            fontsize=13, fontweight="bold", color="#0F172A", pad=14
-        )
+        plt.title(f"Árvore de Tabelas de Símbolos TONTO — {self.nome_arquivo}",
+                  fontsize=13, fontweight="bold", color="#0F172A", pad=14)
         plt.tight_layout()
         plt.savefig(caminho_saida, bbox_inches="tight")
         plt.close(fig)
 
-        print(f"\n🌳 Árvore gráfica gerada com sucesso em: {os.path.abspath(caminho_saida)}")
+        print(f"\n Árvore gráfica gerada com sucesso em: {os.path.abspath(caminho_saida)}")
         if abrir and os.name == "nt":
             os.startfile(caminho_saida)
